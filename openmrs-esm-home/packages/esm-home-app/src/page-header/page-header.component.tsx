@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
-import { navigate, openmrsFetch, restBaseUrl, fhirBaseUrl } from "@openmrs/esm-framework";
+import { navigate, openmrsFetch, restBaseUrl, fhirBaseUrl, useSession } from "@openmrs/esm-framework";
 import { launchWorkspace } from "@openmrs/esm-framework";
 // import { formEntryWorkspace } from "@openmrs/esm-patient-common-lib";
 
@@ -19,7 +19,14 @@ export interface SearchedPatient {
   displayName?: string;
   artId?: string;
   registeredDate?: string;
+
+  // 🔹 Add managingOrganization for location filtering
+  managingOrganization?: {
+    reference?: string;
+    display?: string;
+  };
 }
+
 
 export interface PatientList {
   id: string;
@@ -29,7 +36,8 @@ export interface PatientList {
 
 type SearchResult = {
   found: boolean;
-  patient?: SearchedPatient;
+  patient?: SearchedPatient;       // optional, for single selection if needed
+  patients?: SearchedPatient[];    // for multiple matches
 };
 
 export default function HomePageHeader({ dashboardTitle }: { dashboardTitle: string }) {
@@ -52,69 +60,97 @@ export default function HomePageHeader({ dashboardTitle }: { dashboardTitle: str
     return user?.roles?.map((r) => r.display.toLowerCase()) || [];
   }, [user]);
 
-  useEffect(() => {
-    const fetchRecentPatients = async () => {
-      try {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const since = sevenDaysAgo.toISOString();
+  const session = useSession(); 
+const currentLocationUuid = session?.sessionLocation?.uuid;
 
-       const res = await openmrsFetch<{ entry?: { resource: SearchedPatient }[] }>(
-  `${fhirBaseUrl}/Patient?_count=1000&_sort=-_lastUpdated`
-);
+useEffect(() => {
+  const fetchRecentPatients = async () => {
+    try {
+      const sevenDaysAgo = new Date();
+      sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+      const since = sevenDaysAgo.toISOString();
 
+      const res = await openmrsFetch<{ entry?: { resource: SearchedPatient }[] }>(
+        `${fhirBaseUrl}/Patient?_count=1000&_sort=-_lastUpdated`
+      );
 
-        const patients =
-          res.data.entry?.map((e) => {
-            const patient = e.resource;
-            return {
-              ...patient,
-              artId:
-                patient.identifier?.find((id) =>
-                  id.type?.text?.toLowerCase().includes("आफ्नो एआरटि  आईडी लेख्नुहोस्")
-                )?.value || "",
-              registeredDate: patient.meta?.lastUpdated || "N/A",
-            };
-          }) || [];
+      const patients =
+        res.data.entry
+          ?.map((e) => e.resource)
+          .filter((patient) => {
+            // Filter by current session location
+            if (!currentLocationUuid) return true;
 
-        setPatientLists([
-          {
-            id: "recent-patients",
-            name: "हालै दर्ता भएका सहभागीहरू",
-            members: patients,
-          },
-        ]);
-      } catch (err) {
-        console.error("[HomePageHeader] Error fetching recent patients:", err);
-      }
-    };
+            // 1) Check managingOrganization.reference (e.g. "Location/<uuid>")
+            const managingRef = patient.managingOrganization?.reference;
+            if (managingRef?.endsWith(currentLocationUuid)) return true;
 
-    if (userRoles.length) {
-      fetchRecentPatients();
+            // 2) Check identifier extensions for a valueReference to a Location (OpenMRS stores location on identifier extension)
+            const idHasLocationRef = patient.identifier?.some((id) =>
+              // identifier.extension may be present and contain valueReference.reference = "Location/<uuid>"
+              // Use optional chaining to avoid runtime errors
+              (id as any).extension?.some((ext: any) =>
+                ext?.valueReference?.reference?.endsWith(currentLocationUuid)
+              )
+            );
+
+            return Boolean(idHasLocationRef);
+          })
+          .map((patient) => ({
+            ...patient,
+            artId:
+              patient.identifier?.find((id) =>
+                id.type?.text?.toLowerCase().includes("आफ्नो एआरटि  आईडी लेख्नुहोस्")
+              )?.value || "",
+            registeredDate: patient.meta?.lastUpdated || "N/A",
+          })) || [];
+
+      setPatientLists([
+        {
+          id: "recent-patients",
+          name: "हालै दर्ता भएका सहभागीहरू",
+          members: patients,
+        },
+      ]);
+    } catch (err) {
+      console.error("[HomePageHeader] Error fetching recent patients:", err);
     }
-  }, [userRoles]);
+  };
+
+  if (userRoles.length) {
+    fetchRecentPatients();
+  }
+}, [userRoles, currentLocationUuid]); // ✅ add currentLocationUuid as dependency
+
 
   // 🔽 ADDED (exact ART ID search logic)
- const searchByArtIdExact = () => {
-  if (!artIdInput.trim()) return;
+const searchByArtIdExact = async () => {
+  const trimmedInput = artIdInput.trim();
+  if (!trimmedInput) return;
 
-  // use all members from patientLists
-  const allPatients = patientLists[0]?.members || [];
+  try {
+    const res = await openmrsFetch<{ entry?: { resource: SearchedPatient }[] }>(
+      `${fhirBaseUrl}/Patient?identifier=${trimmedInput}`
+    );
 
-  const matched = allPatients.find((p) =>
-    p.identifier?.some(
-      (id) =>
-        id.type?.text?.trim() === "आफ्नो एआरटि  आईडी लेख्नुहोस्" &&
-        id.value === artIdInput.trim()
-    )
-  );
+    const matched = res.data.entry?.[0]?.resource;
 
-  if (matched) {
-    setArtSearchResult({ found: true, patient: matched });
-  } else {
+    if (matched) {
+      setArtSearchResult({
+        found: true,
+        patient: matched,
+      });
+    } else {
+      setArtSearchResult({ found: false });
+    }
+  } catch (error) {
+    console.error("Error searching ART ID:", error);
     setArtSearchResult({ found: false });
   }
 };
+
+
+
 
 
 
@@ -138,7 +174,7 @@ export default function HomePageHeader({ dashboardTitle }: { dashboardTitle: str
 
   return (
     <>
-      {!userRoles.includes("self registration") ? (
+      {userRoles.includes("self registration") ? (
         <>
           {/* 🔽 ADDED ART ID SEARCH UI (does NOT replace existing UI) */}
         <div style={{ display: "flex", justifyContent: "center", marginTop: "60px" }}>

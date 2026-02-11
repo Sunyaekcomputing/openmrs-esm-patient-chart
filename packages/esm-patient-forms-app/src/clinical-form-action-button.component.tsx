@@ -14,8 +14,9 @@ import {
   useLaunchWorkspaceRequiringVisit,
 } from '@openmrs/esm-patient-common-lib';
 
-const INITIAL_FORM_UUID = '30413aeb-e448-46c3-b2c1-52e19233906f';
-const FOLLOW_UP_FORM_UUID = '55b82773-3cd0-4813-a38e-9d0c1ea35e45'; // replace with actual follow-up form UUID
+const INITIAL_FORM_UUID = '30413aeb-e448-46c3-b2c1-52e19233906f'; // Sahavagi
+const FOLLOW_UP_FORM_UUID = 'f4478b82-ac44-4e86-af1b-b5b00af23c28'; // Follow-up
+const COUNSELOR_FORM_UUID = 'effc3190-3189-4fc2-9a19-ffee5d5ece95'; // Counselor
 
 function getPatientUuidFromUrl(): string | null {
   const match = window.location.pathname.match(/\/patient\/([^/]+)/);
@@ -58,27 +59,40 @@ const ClinicalFormActionButton: React.FC = () => {
       const user = session?.user;
       if (!user) return;
 
-      const isSelfRegistrationUser = user.roles?.some((r) => r.display === 'self registration');
-
       hasLaunchedRef.current = true;
 
+      const isSelfRegistrationUser = user.roles?.some(
+        (r) => r.display === 'self registration'
+      );
+
       try {
-        let formToOpen = INITIAL_FORM_UUID;
-        let workspaceTitle = 'काउन्सिलर फारम';
+        let formToOpen: string;
+        let workspaceTitle: string;
 
-        if (isSelfRegistrationUser) {
-          // check if initial form already exists
-          const res = await fetch(
-            `/openmrs/ws/rest/v1/encounter?patient=${patientUuid}&form=${INITIAL_FORM_UUID}&v=custom:(uuid,encounterDatetime,form:(uuid,name))`
-          );
-          const data = await res.json();
-          const isInitialFormFilled = data.results?.length > 0;
-
-          formToOpen = isInitialFormFilled ? FOLLOW_UP_FORM_UUID : INITIAL_FORM_UUID;
-          workspaceTitle = isInitialFormFilled ? 'Follow-up काउन्सिलर फारम' : 'काउन्सिलर फारम';
+        // ---------- NON SELF-REGISTRATION ----------
+        if (!isSelfRegistrationUser) {
+          formToOpen = COUNSELOR_FORM_UUID;
+          workspaceTitle = 'काउन्सिलर फारम';
         }
 
-        // launch workspace
+        // ---------- SELF REGISTRATION ----------
+        else {
+          const res = await fetch(
+            `/openmrs/ws/rest/v1/encounter?patient=${patientUuid}&form=${INITIAL_FORM_UUID}&v=custom:(uuid)`
+          );
+          const data = await res.json();
+
+          const isSahavagiFilled = data.results?.length > 0;
+
+          formToOpen = isSahavagiFilled
+            ? FOLLOW_UP_FORM_UUID
+            : INITIAL_FORM_UUID;
+
+          workspaceTitle = isSahavagiFilled
+            ? '(पुनः भेट) फारम'
+            : 'सहभागी फारम';
+        }
+
         setTimeout(() => {
           launchWorkspace(formEntryWorkspace, {
             workspaceTitle,
@@ -96,7 +110,6 @@ const ClinicalFormActionButton: React.FC = () => {
         }, 300);
       } catch (err) {
         console.error('Error checking previous encounters:', err);
-        // fallback: launch initial form anyway
         launchFormsWorkspace();
       }
     });
